@@ -16,8 +16,9 @@ interface ICLReservesLens {
     /// @notice Status of optional hook statistics
     /// @dev DIRECT means the resolved provider is the hook itself (whether resolved from address(0) or passed
     ///      explicitly); EXTERNAL means a distinct third-party provider. INSUFFICIENT_GAS means a probe or stats call
-    ///      was not attempted because remaining gas could not guarantee its stipend after the EIP-150 63/64 reduction;
-    ///      core fields are still valid and the caller can retry with more gas.
+    ///      was not attempted because remaining gas could not guarantee its stipend after the EIP-150 63/64 reduction
+    ///      (checked up front and again before each stats call, since memory-expansion overhead scales with prior
+    ///      work in the call frame); core fields are still valid and the caller can retry with more gas.
     enum HookStatsStatus {
         NO_HOOK,
         NOT_SUPPORTED,
@@ -99,6 +100,7 @@ interface ICLReservesLens {
     error CursorBlockMismatch(uint256 expected, uint256 actual);
 
     /// @notice Thrown when a resumed cursor's price, tick, or active liquidity does not match live manager state
+    /// @dev Catches forged snapshot fields and same-block state drift (e.g. pages evaluated against a pending tag)
     error CursorStateMismatch();
 
     /// @notice Thrown when parallel batch inputs have different lengths
@@ -111,15 +113,17 @@ interface ICLReservesLens {
     function getPoolTVL(PoolKey calldata key) external view returns (PoolTVL memory result);
 
     /// @notice Computes the complete pool snapshot in one call
-    /// @dev The full initialized-tick domain is scanned. Bitmap-word reads alone are expensive for a tick-spacing-one
-    ///      pool even when it is empty; use getPoolTVLPaged for small tick spacings or providers with low simulation
-    ///      gas limits.
+    /// @dev The full initialized-tick domain is scanned. Bitmap-word reads alone cost ~25M gas for a tick-spacing-one
+    ///      pool even when it is nearly empty (measured in CLReservesLens.t.sol), which is close to a 30M block-style
+    ///      gas limit (though most providers cap eth_call higher, e.g. geth's 50M default); use getPoolTVLPaged for
+    ///      small tick spacings or providers with low simulation gas limits.
     /// @param key Complete pool key emitted by CLPoolManager.Initialize
     /// @param statsProvider Optional external ICLHookStats provider, or address(0) to probe the hook directly
     /// @return result Fee-excluded core amounts and separately labeled optional hook statistics
     function getPoolTVL(PoolKey calldata key, address statsProvider) external view returns (PoolTVL memory result);
 
     /// @notice Computes complete snapshots for multiple pools, probing each pool's hook for statistics
+    /// @dev Convenience form of getPoolTVLBatch(keys, statsProviders) with every provider zero
     /// @param keys Complete pool keys
     function getPoolTVLBatch(PoolKey[] calldata keys) external view returns (PoolTVL[] memory results);
 
@@ -133,13 +137,15 @@ interface ICLReservesLens {
         returns (PoolTVL[] memory results);
 
     /// @notice Returns all initialized ticks in one compressed bitmap word, in ascending tick order
+    /// @dev Field layout mirrors v3 TickLens, adapted to an Infinity CLPoolManager and PoolKey.
     function getPopulatedTicksInWord(PoolKey calldata key, int16 wordPos)
         external
         view
         returns (PopulatedTick[] memory populatedTicks);
 
     /// @notice Computes a bounded portion of a pool snapshot with the default page budget, probing the pool's hook
-    /// @dev Convenience form of getPoolTVLPaged(key, address(0), cursor, 0)
+    /// @dev Convenience form of getPoolTVLPaged(key, address(0), cursor, 0); see that overload for cursor
+    ///      handling requirements
     /// @param key Complete pool key emitted by CLPoolManager.Initialize
     /// @param cursor Empty to start or the exact opaque cursor returned by the prior page
     function getPoolTVLPaged(PoolKey calldata key, bytes calldata cursor)
@@ -149,13 +155,16 @@ interface ICLReservesLens {
 
     /// @notice Computes a bounded portion of a pool snapshot
     /// @dev Pass an empty cursor to start and pass returned cursors unchanged. All pages must use the same explicit block
-    ///      tag. Intermediate results are incomplete and must not be treated as TVL. The cursor's price, tick, and
-    ///      active-liquidity fields are verified against live manager state on resume, but the scan position and amount
-    ///      accumulators are trusted as-is: a caller-crafted cursor yields a garbage result for that caller only.
+    ///      tag. Intermediate results are incomplete and must not be treated as TVL. Cursor provenance cannot be
+    ///      authenticated by this stateless contract, so pagination is intended for offchain callers. The cursor's
+    ///      price, tick, and active-liquidity fields are verified against live manager state on resume, but the scan
+    ///      position and amount accumulators are trusted as-is: a caller-crafted cursor yields a garbage result for
+    ///      that caller only. Never treat a result resumed from a third party's cursor as authentic.
     /// @param key Complete pool key emitted by CLPoolManager.Initialize
     /// @param statsProvider Optional external ICLHookStats provider, or address(0) to probe the hook directly
     /// @param cursor Empty to start or the exact opaque cursor returned by the prior page
-    /// @param maxReads Approximate bitmap/tick storage-read work budget for this page; 0 selects the default of 512
+    /// @param maxReads Approximate bitmap/tick storage-read work budget for this page; 0 selects the default budget
+    ///                 of 512 reads (~2M gas per page)
     /// @return result Complete only when done is true
     /// @return nextCursor Opaque continuation cursor, empty when done is true
     /// @return done Whether the complete result has been produced

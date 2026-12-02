@@ -29,13 +29,14 @@ contract CLReservesLens is ICLReservesLens {
     uint256 private constant CURSOR_LENGTH = 15 * 32;
     uint32 private constant MIN_PAGE_READS = 2;
     uint32 private constant MAX_PAGE_READS = 4096;
-    /// @dev Page budget used when the caller passes maxReads == 0
+    /// @dev Page budget used when the caller passes maxReads == 0; ~2M gas per page fits any eth_call limit
     uint32 private constant DEFAULT_PAGE_READS = 512;
     uint256 private constant BITMAP_BATCH_SIZE = 256;
     uint256 private constant HOOK_STATS_GAS_LIMIT = 500_000;
     /// @dev ERC165Checker issues at most three 30k-gas probes before the interface is trusted
     uint256 private constant ERC165_PROBE_GAS = 90_000;
-    /// @dev Gas that must remain before probing hook stats, grossed up for the EIP-150 63/64 forwarding rule
+    /// @dev Gas that must remain before probing hook stats: the ERC165 probes, three bounded stats calls, and local
+    ///      overhead between them, grossed up so EIP-150's 63/64 forwarding rule cannot starve any single call
     uint256 private constant HOOK_STATS_GAS_BUDGET = ((3 * HOOK_STATS_GAS_LIMIT + ERC165_PROBE_GAS + 15_000) * 64) / 63;
     /// @dev Selects the CL hook registration bitmap from PoolKey.parameters.
     ///      Unlike Uniswap v4 (permissions encoded in the hook address), Infinity stores hook permissions in the low
@@ -455,8 +456,9 @@ contract CLReservesLens is ICLReservesLens {
         address provider = suppliedProvider == address(0) ? hook : suppliedProvider;
         result.statsProvider = provider;
 
-        // A gas-starved ERC165 probe or stats call fails in a way indistinguishable from a provider fault, so check
-        // headroom for the whole probe sequence up front and degrade to INSUFFICIENT_GAS; core fields stay populated.
+        // A gas-starved ERC165 probe or stats call fails in a way indistinguishable from a provider fault, so the
+        // reported status would depend on the caller's gas budget instead of on-chain state. Check headroom for the
+        // whole probe sequence up front and degrade to INSUFFICIENT_GAS; core fields are already populated.
         if (gasleft() < HOOK_STATS_GAS_BUDGET) {
             result.statsStatus = HookStatsStatus.INSUFFICIENT_GAS;
             return;
@@ -515,7 +517,12 @@ contract CLReservesLens is ICLReservesLens {
     }
 
     /// @dev Bounds untrusted provider calls to HOOK_STATS_GAS_LIMIT so a malicious provider cannot consume the
-    ///      caller's whole budget. A starved call degrades to INSUFFICIENT_GAS instead of reverting the core scan.
+    ///      caller's whole budget. EIP-150 forwards at most 63/64 of remaining gas, so the requested limit is only
+    ///      honored when enough gas remains. HOOK_STATS_GAS_BUDGET is checked before the probe sequence starts as a
+    ///      fast path, but memory expansion between the check and the final stats call scales with the free memory
+    ///      pointer (quadratic memory pricing after large scans or batches), so no constant overhead estimate can be
+    ///      guaranteed. A starved call therefore degrades to INSUFFICIENT_GAS status instead of reverting away the
+    ///      caller's completed core scan, and can never be misclassified as CALL_FAILED.
     function _boundedStaticcall(address target, bytes memory input, uint256 expectedSize)
         private
         view
@@ -545,8 +552,11 @@ contract CLReservesLens is ICLReservesLens {
         return keccak256(abi.encode(block.chainid, address(manager), PoolId.unwrap(poolId)));
     }
 
-    /// @dev Anchors a resumed cursor's snapshot fields to live manager state so forged snapshot metadata or same-block
-    ///      state drift fails loudly instead of surfacing as a downstream invariant error.
+    /// @dev Anchors a resumed cursor's snapshot fields to live manager state. The scan-position and amount
+    ///      accumulator fields are inherently caller-trusted (only a rescan could validate them), but price, tick,
+    ///      and active liquidity are cheap to re-read, so a resumed page can never return forged snapshot metadata
+    ///      and same-block state drift (e.g. pages evaluated against a pending tag) fails loudly here instead of
+    ///      surfacing as a downstream invariant error attributed to the pool.
     function _verifyCursorSnapshot(ICLPoolManager manager, PoolId poolId, ScanState memory state) private view {
         (uint160 sqrtPriceX96, int24 currentTick,,) = manager.getSlot0(poolId);
         if (sqrtPriceX96 == 0) revert PoolNotInitialized(poolId);
@@ -556,7 +566,8 @@ contract CLReservesLens is ICLReservesLens {
         ) revert CursorStateMismatch();
     }
 
-    /// @dev Raw slot of pools[poolId] in CLPoolManager
+    /// @dev Raw slot of pools[poolId] in CLPoolManager; base for the tickBitmap slots batched through extsload in
+    ///      _scanComplete and the tick slots read in _readTick. Single bitmap words in _scan use getPoolBitmapInfo.
     function _poolStateSlot(PoolId poolId) private pure returns (bytes32) {
         return keccak256(abi.encode(PoolId.unwrap(poolId), POOLS_SLOT));
     }
