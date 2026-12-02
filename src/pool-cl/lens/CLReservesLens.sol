@@ -37,9 +37,21 @@ contract CLReservesLens is ICLReservesLens {
     uint256 private constant ERC165_PROBE_GAS = 90_000;
     /// @dev Gas that must remain before probing hook stats, grossed up for the EIP-150 63/64 forwarding rule
     uint256 private constant HOOK_STATS_GAS_BUDGET = ((3 * HOOK_STATS_GAS_LIMIT + ERC165_PROBE_GAS + 15_000) * 64) / 63;
-    /// @dev CL hook registration bits [0, 14) of PoolKey.parameters
+    /// @dev Selects the CL hook registration bitmap from PoolKey.parameters.
+    ///      Unlike Uniswap v4 (permissions encoded in the hook address), Infinity stores hook permissions in the low
+    ///      16 bits of PoolKey.parameters; CL pools use bits 0..13 (see ICLHooks.sol HOOKS_*_OFFSET).
+    ///      (1 << 14) - 1 = 0x3FFF = fourteen consecutive 1 bits, i.e. bits 0..13.
     uint256 private constant ALL_HOOK_MASK = (1 << 14) - 1;
-    /// @dev Return-delta registration bits 10..13 (before/after swap, after add/remove liquidity)
+    /// @dev Selects the four return-delta permission bits, which let a hook rewrite the amounts users pay/receive
+    ///      ("custom accounting"). Infinity has no constant with this name; it mirrors Uniswap ReservesLens.
+    ///        bit 10  HOOKS_BEFORE_SWAP_RETURNS_DELTA_OFFSET
+    ///        bit 11  HOOKS_AFTER_SWAP_RETURNS_DELTA_OFFSET
+    ///        bit 12  HOOKS_AFTER_ADD_LIQUIDIY_RETURNS_DELTA_OFFSET
+    ///        bit 13  HOOKS_AFTER_REMOVE_LIQUIDIY_RETURNS_DELTA_OFFSET
+    ///      (1 << 4) - 1 = 0b1111 (four 1 bits); << 10 moves them to bits 10..13 => 0b0011_1100_0000_0000 = 0x3C00.
+    ///      Examples (hookPermissions & mask):
+    ///        beforeSwap + afterSwap           0x00C0 & 0x3C00 = 0      => hasCustomAccounting = false
+    ///        afterSwap + afterSwapReturnDelta 0x0880 & 0x3C00 = 0x0800 => hasCustomAccounting = true
     uint16 private constant CUSTOM_ACCOUNTING_MASK = uint16(((1 << 4) - 1) << 10);
 
     /// @dev CLPoolManager storage layout
@@ -382,6 +394,8 @@ contract CLReservesLens is ICLReservesLens {
         result.activeLiquidity = state.activeLiquidity;
         result.blockNumber = state.blockNumber;
         result.hookPermissions = uint16(uint256(key.parameters) & ALL_HOOK_MASK);
+        // nonzero iff at least one return-delta bit (10..13) is set; such pools' core amounts may not reflect
+        // the assets the hook actually manages, so callers should also consult the hook stats fields
         result.hasCustomAccounting = result.hookPermissions & CUSTOM_ACCOUNTING_MASK != 0;
         result.statsStatus = hook == address(0) ? HookStatsStatus.NO_HOOK : HookStatsStatus.NOT_SUPPORTED;
     }
