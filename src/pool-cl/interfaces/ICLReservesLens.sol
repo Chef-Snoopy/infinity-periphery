@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Copyright 2023 Universal Navigation Inc.
+// Copyright (C) 2026 PancakeSwap
 pragma solidity ^0.8.0;
 
 import {PoolId} from "infinity-core/src/types/PoolId.sol";
@@ -6,8 +8,8 @@ import {PoolKey} from "infinity-core/src/types/PoolKey.sol";
 
 /// @title CLReservesLens interface
 /// @notice Computes the token amounts represented by an Infinity CL pool's aggregate core liquidity curve
-/// @dev Ported from Uniswap v4-periphery IReservesLens. Infinity PoolKeys carry their pool manager, so no manager
-///      argument is taken: every call reads from key.poolManager, which must be a CLPoolManager. Core amounts are
+/// @dev Infinity PoolKeys carry their pool manager, so no manager argument is taken: every call reads from
+///      key.poolManager, which must be a CLPoolManager. Core amounts are
 ///      liquidity principal at the current price. They exclude uncollected LP fees, protocol fees, donations, and
 ///      hook-managed assets. Hook-reported reserves and effective liquidity are returned separately and must not be
 ///      treated as core-derived values. Calls are intended to use an explicit RPC block tag when results are stored or

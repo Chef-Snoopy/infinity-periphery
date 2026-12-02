@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Ported from Uniswap v4-periphery ReservesLens (MIT)
+// Copyright 2023 Universal Navigation Inc.
+// Copyright (C) 2026 PancakeSwap
 pragma solidity 0.8.26;
 
 import {ERC165Checker} from "openzeppelin-contracts/contracts/utils/introspection/ERC165Checker.sol";
@@ -39,12 +40,12 @@ contract CLReservesLens is ICLReservesLens {
     ///      overhead between them, grossed up so EIP-150's 63/64 forwarding rule cannot starve any single call
     uint256 private constant HOOK_STATS_GAS_BUDGET = ((3 * HOOK_STATS_GAS_LIMIT + ERC165_PROBE_GAS + 15_000) * 64) / 63;
     /// @dev Selects the CL hook registration bitmap from PoolKey.parameters.
-    ///      Unlike Uniswap v4 (permissions encoded in the hook address), Infinity stores hook permissions in the low
-    ///      16 bits of PoolKey.parameters; CL pools use bits 0..13 (see ICLHooks.sol HOOKS_*_OFFSET).
+    ///      Infinity stores hook permissions in the low 16 bits of PoolKey.parameters; CL pools use bits 0..13
+    ///      (see ICLHooks.sol HOOKS_*_OFFSET).
     ///      (1 << 14) - 1 = 0x3FFF = fourteen consecutive 1 bits, i.e. bits 0..13.
     uint256 private constant ALL_HOOK_MASK = (1 << 14) - 1;
     /// @dev Selects the four return-delta permission bits, which let a hook rewrite the amounts users pay/receive
-    ///      ("custom accounting"). Infinity has no constant with this name; it mirrors Uniswap ReservesLens.
+    ///      ("custom accounting").
     ///        bit 10  HOOKS_BEFORE_SWAP_RETURNS_DELTA_OFFSET
     ///        bit 11  HOOKS_AFTER_SWAP_RETURNS_DELTA_OFFSET
     ///        bit 12  HOOKS_AFTER_ADD_LIQUIDIY_RETURNS_DELTA_OFFSET
@@ -56,9 +57,8 @@ contract CLReservesLens is ICLReservesLens {
     uint16 private constant CUSTOM_ACCOUNTING_MASK = uint16(((1 << 4) - 1) << 10);
 
     /// @dev CLPoolManager storage layout, used to compute raw slots for extsload.
-    ///      Uniswap's ReservesLens gets the equivalent constants from v4-core StateLibrary (POOLS_SLOT = 6 there);
-    ///      infinity-core has no such library, so they are defined here. Raw reads are used instead of the getters
-    ///      because (a) extsload(bytes32[]) batches 256 bitmap words per call in _scanComplete, and (b) a tick only
+    ///      infinity-core exposes no storage-slot library, so they are defined here. Raw reads are used instead of
+    ///      the getters because (a) extsload(bytes32[]) batches 256 bitmap words per call in _scanComplete, and (b) a tick only
     ///      needs its first slot (liquidityGross | liquidityNet), whereas getPoolTickInfo loads all 4 Tick.Info slots.
     ///      If CLPoolManager's inheritance or CLPool.State field order changes, these values must be updated;
     ///      test_getPopulatedTicksInWord_matchesPoolManager cross-checks raw reads against getPoolTickInfo.
