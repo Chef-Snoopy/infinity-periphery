@@ -58,8 +58,9 @@ contract CLReservesLens is ICLReservesLens {
 
     /// @dev CLPoolManager storage layout, used to compute raw slots for extsload.
     ///      infinity-core exposes no storage-slot library, so they are defined here. Raw reads are used instead of
-    ///      the getters because (a) extsload(bytes32[]) batches 256 bitmap words per call in _scanComplete, and (b) a tick only
-    ///      needs its first slot (liquidityGross | liquidityNet), whereas getPoolTickInfo loads all 4 Tick.Info slots.
+    ///      the getters because (a) extsload(bytes32[]) batches 256 bitmap words per call in _scanComplete, and
+    ///      (b) a tick only needs its first slot (liquidityGross | liquidityNet), whereas getPoolTickInfo loads all
+    ///      4 Tick.Info slots.
     ///      If CLPoolManager's inheritance or CLPool.State field order changes, these values must be updated;
     ///      test_getPopulatedTicksInWord_matchesPoolManager cross-checks raw reads against getPoolTickInfo.
 
