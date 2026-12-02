@@ -54,9 +54,25 @@ contract CLReservesLens is ICLReservesLens {
     ///        afterSwap + afterSwapReturnDelta 0x0880 & 0x3C00 = 0x0800 => hasCustomAccounting = true
     uint16 private constant CUSTOM_ACCOUNTING_MASK = uint16(((1 << 4) - 1) << 10);
 
-    /// @dev CLPoolManager storage layout
+    /// @dev CLPoolManager storage layout, used to compute raw slots for extsload.
+    ///      Uniswap's ReservesLens gets the equivalent constants from v4-core StateLibrary (POOLS_SLOT = 6 there);
+    ///      infinity-core has no such library, so they are defined here. Raw reads are used instead of the getters
+    ///      because (a) extsload(bytes32[]) batches 256 bitmap words per call in _scanComplete, and (b) a tick only
+    ///      needs its first slot (liquidityGross | liquidityNet), whereas getPoolTickInfo loads all 4 Tick.Info slots.
+    ///      If CLPoolManager's inheritance or CLPool.State field order changes, these values must be updated;
+    ///      test_getPopulatedTicksInWord_matchesPoolManager cross-checks raw reads against getPoolTickInfo.
+
+    /// @dev Slot of `mapping(PoolId => CLPool.State) pools` in CLPoolManager (`forge inspect CLPoolManager
+    ///      storageLayout`): 0 _owner, 1 _paused, 2 protocolFeesAccrued, 3 protocolFeeController, 4 pools.
+    ///      State base slot of a pool = keccak256(abi.encode(poolId, POOLS_SLOT)).
     uint256 private constant POOLS_SLOT = 4;
+    /// @dev Offset of `ticks` within CLPool.State:
+    ///      +0 slot0, +1 feeGrowthGlobal0X128, +2 feeGrowthGlobal1X128, +3 liquidity, +4 ticks, +5 tickBitmap.
+    ///      Slot of ticks[tick] = keccak256(abi.encode(int256(tick), stateSlot + TICKS_OFFSET)); its first word packs
+    ///      liquidityGross (low 128 bits) and liquidityNet (high 128 bits).
     uint256 private constant TICKS_OFFSET = 4;
+    /// @dev Offset of `tickBitmap` within CLPool.State.
+    ///      Slot of tickBitmap[wordPos] = keccak256(abi.encode(int256(wordPos), stateSlot + TICK_BITMAP_OFFSET)).
     uint256 private constant TICK_BITMAP_OFFSET = 5;
 
     struct ScanState {
